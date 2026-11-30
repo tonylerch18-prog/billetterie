@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16264d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Scanner rapide — Billetterie</title>
+<style>
+  :root { --v:#16264d; --ok:#1f8a4c; --deja:#d97706; --ko:#c62828; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:#0b1222; color:#fff; font-family:Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+  button, input, select { font:inherit; }
+  .hidden { display:none !important; }
+  header { padding:10px 12px; background:var(--v); display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  header select { flex:1 1 200px; padding:9px; border-radius:10px; border:0; background:#2a3d6e; color:#fff; font-weight:600; }
+  .compteur { font-weight:800; font-size:20px; white-space:nowrap; }
+  .compteur small { font-weight:400; font-size:12px; opacity:.8; }
+  .icone { width:44px; height:44px; border-radius:12px; border:0; background:#2a3d6e; color:#fff; font-size:20px; cursor:pointer; }
+  .icone.on { background:#e0a526; color:#16264d; }
+  #zone { position:relative; background:#000; height:min(62vh, 520px); overflow:hidden; }
+  video { width:100%; height:100%; object-fit:cover; display:block; }
+  .cadre { position:absolute; left:50%; top:50%; width:min(64vw, 300px); aspect-ratio:1; transform:translate(-50%, -50%);
+    border-radius:18px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); border:3px solid rgba(255,255,255,.9); }
+  .cadre::after { content:''; position:absolute; left:8%; right:8%; top:50%; height:2px; background:#4cc38a; animation:balaye 1.6s ease-in-out infinite; }
+  @keyframes balaye { 0%,100% { top:15%; } 50% { top:85%; } }
+  #demarrer { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:#0b1222; text-align:center; padding:20px; }
+  .gros { border:0; border-radius:16px; padding:20px 30px; font-size:22px; font-weight:800; background:var(--ok); color:#fff; cursor:pointer; }
+  #verdict { position:absolute; inset:0; z-index:3; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:20px; gap:6px; }
+  #verdict.ok { background:rgba(31,138,76,.94); } #verdict.deja { background:rgba(217,119,6,.95); } #verdict.ko { background:rgba(198,40,40,.95); }
+  #verdict.attente { background:rgba(22,38,77,.75); }
+  #vTitre { font-size:34px; font-weight:900; } #vDetail { font-size:17px; opacity:.95; max-width:520px; }
+  #vSigne { font-size:64px; line-height:1; }
+  .barre { display:flex; gap:8px; padding:10px 12px; background:#111b33; }
+  .barre input { flex:1; min-width:0; padding:12px; border-radius:10px; border:0; font-size:17px; text-transform:uppercase; }
+  .barre button { padding:0 18px; border-radius:10px; border:0; background:#2a3d6e; color:#fff; font-weight:700; }
+  #hist { padding:4px 12px 20px; }
+  .h { display:flex; justify-content:space-between; gap:8px; padding:9px 0; border-bottom:1px solid #22304f; font-size:14px; }
+  .h b.ok { color:#5ee39c; } .h b.deja { color:#ffb454; } .h b.ko { color:#ff8a80; } .h span:last-child { opacity:.6; white-space:nowrap; }
+  #config { max-width:460px; margin:0 auto; padding:24px 18px; }
+  #config h1 { font-size:22px; margin:0 0 6px; } #config p { opacity:.8; font-size:14px; line-height:1.5; }
+  #config label { display:block; margin:14px 0 6px; font-weight:600; }
+  #config input { width:100%; padding:12px; border-radius:10px; border:0; font-size:16px; }
+  #config .gros { width:100%; margin-top:18px; }
+  .err { background:#3b1111; color:#ffb4ab; padding:10px 12px; border-radius:10px; margin-top:12px; font-size:14px; }
+  #file { position:fixed; right:10px; bottom:10px; background:#d97706; color:#111; padding:6px 10px; border-radius:20px; font-size:13px; font-weight:700; }
+</style>
+</head>
+<body>
+
+<!-- Réglage (1re ouverture, si la page n'a pas été ouverte depuis l'appli) -->
+<div id="config" class="hidden">
+  <h1>Scanner rapide</h1>
+  <p>Ouvrez de préférence cette page depuis l'appli Billetterie (onglet Contrôle › « Scanner rapide ») : tout se règle tout seul.
+     Sinon, indiquez l'adresse de l'appli et le code d'accès.</p>
+  <label for="cfgUrl">Adresse de l'appli Billetterie (se termine par /exec)</label>
+  <input id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+  <label for="cfgPin">Code d'accès</label>
+  <input id="cfgPin" type="password" autocomplete="off">
+  <label for="cfgCtrl">Votre prénom</label>
+  <input id="cfgCtrl" autocomplete="off">
+  <button class="gros" onclick="enregistrerConfig()">Continuer</button>
+  <div id="cfgErr"></div>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <select id="spec" aria-label="Spectacle" onchange="changerSpec()"></select>
+    <span class="compteur"><span id="cEntres">–</span> / <span id="cAttendus">–</span> <small>entrés</small></span>
+    <button class="icone hidden" id="btnTorche" onclick="torche()" aria-label="Lampe">&#x1F526;</button>
+    <button class="icone" id="btnSon" onclick="basculerSon()" aria-label="Son">&#x1F50A;</button>
+    <button class="icone" onclick="reglages()" aria-label="Réglages">&#x2699;&#xFE0F;</button>
+  </header>
+  <div id="zone">
+    <video id="video" playsinline muted></video>
+    <div class="cadre" id="cadre"></div>
+    <div id="verdict" class="hidden"><div id="vSigne"></div><div id="vTitre"></div><div id="vDetail"></div></div>
+    <div id="demarrer">
+      <div style="font-size:18px;opacity:.85">Placez les QR codes devant la caméra, les uns après les autres :<br>chaque billet est contrôlé tout seul.</div>
+      <button class="gros" onclick="demarrerCamera()">&#x25B6; Démarrer le scan</button>
+      <div id="camErr"></div>
+    </div>
+  </div>
+  <form class="barre" onsubmit="saisieManuelle(event)">
+    <input id="manuel" placeholder="Code à la main" autocomplete="off" autocapitalize="characters">
+    <button type="submit">OK</button>
+  </form>
+  <div id="hist"></div>
+</div>
+<div id="file" class="hidden"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const C = {};               /* réglages : exec, pin, ctrl, spec */
+let flux = null, detecteur = null, occupe = false, dernier = '', dernierT = 0, son = true, torcheOn = false, verrouEcran = null;
+const ATTENTE = { OK: 1100, DEJA: 2600, AUTRE: 2600, ANNULE: 2600, INCONNU: 2600 };
+
+/* ---------- réglages : paramètres reçus de l'appli (#exec=…&pin=…) puis mémorisés ---------- */
+function lireReglages() {
+  try { Object.assign(C, JSON.parse(localStorage.getItem('scanRapide') || '{}')); } catch (e) {}
+  const h = new URLSearchParams(location.hash.slice(1));
+  ['exec', 'pin', 'ctrl', 'spec'].forEach(k => { if (h.get(k)) C[k] = h.get(k); });
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);   /* le code d'accès ne reste pas dans l'adresse */
+  sauver();
+}
+function sauver() { try { localStorage.setItem('scanRapide', JSON.stringify(C)); } catch (e) {} }
+function reglages() {
+  $('cfgUrl').value = C.exec || ''; $('cfgPin').value = C.pin || ''; $('cfgCtrl').value = C.ctrl || '';
+  arreterCamera(); $('app').classList.add('hidden'); $('config').classList.remove('hidden');
+}
+function enregistrerConfig() {
+  C.exec = $('cfgUrl').value.trim(); C.pin = $('cfgPin').value.trim(); C.ctrl = $('cfgCtrl').value.trim(); sauver(); demarrerAppli();
+}
+
+/* ---------- échanges avec l'appli Billetterie ---------- */
+function api(params) {
+  const q = new URLSearchParams(Object.assign({ pin: C.pin }, params)).toString();
+  return fetch(C.exec + (C.exec.indexOf('?') >= 0 ? '&' : '?') + q, { method: 'GET', redirect: 'follow', cache: 'no-store' })
+    .then(r => r.json()).then(d => { if (!d.ok) throw Object.assign(new Error(d.erreur || 'Erreur'), { serveur: true }); return d; });
+}
+function demarrerAppli() {
+  $('cfgErr').innerHTML = '';
+  if (!C.exec || !C.pin) { reglages(); return; }
+  api({ api: 'init' }).then(d => {
+    document.title = 'Scanner — ' + d.asso;
+    const auj = new Date().toISOString().slice(0, 10);
+    const l = d.spectacles.slice().sort((a, b) => Math.abs(new Date(a.dateIso || auj) - new Date(auj)) - Math.abs(new Date(b.dateIso || auj) - new Date(auj)));
+    if (!C.spec || !l.some(s => s.id === C.spec)) C.spec = l.length ? l[0].id : '';
+    $('spec').innerHTML = d.spectacles.map(s => `<option value="${s.id}" ${s.id === C.spec ? 'selected' : ''}>${esc(s.nom)} — ${esc(s.date)}${s.heure ? ' ' + esc(s.heure) : ''}</option>`).join('');
+    sauver();
+    $('config').classList.add('hidden'); $('app').classList.remove('hidden');
+    compteurs(); dessinerHist(); traiterFile();
+  }).catch(e => {
+    reglages();
+    $('cfgErr').innerHTML = '<div class="err">' + esc(e.serveur ? e.message : 'Impossible de joindre l’appli : vérifiez l’adresse (elle doit finir par /exec) et la connexion.') + '</div>';
+  });
+}
+function changerSpec() { C.spec = $('spec').value; sauver(); compteurs(); }
+function compteurs() {
+  api({ api: 'compteurs', spec: C.spec }).then(c => { $('cEntres').textContent = c.entres; $('cAttendus').textContent = c.attendus; }).catch(() => {});
+}
+
+/* ---------- caméra et lecture des codes ---------- */
+async function demarrerCamera() {
+  $('camErr').innerHTML = '';
+  try {
+    flux = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) {
+    $('camErr').innerHTML = '<div class="err">La caméra est refusée : autorisez-la pour ce site dans le navigateur (icône à gauche de l’adresse), puis réessayez.</div>';
+    return;
+  }
+  const v = $('video'); v.srcObject = flux; await v.play();
+  $('demarrer').classList.add('hidden');
+  const piste = flux.getVideoTracks()[0];
+  try { const cap = piste.getCapabilities ? piste.getCapabilities() : {}; $('btnTorche').classList.toggle('hidden', !cap.torch); } catch (e) {}
+  try { if ('wakeLock' in navigator) verrouEcran = await navigator.wakeLock.request('screen'); } catch (e) {}
+  await preparerDetecteur();
+  boucle();
+}
+function arreterCamera() {
+  if (flux) flux.getTracks().forEach(t => t.stop());
+  flux = null; $('demarrer').classList.remove('hidden');
+  try { if (verrouEcran) verrouEcran.release(); } catch (e) {}
+}
+async function preparerDetecteur() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const dispo = await BarcodeDetector.getSupportedFormats();
+      const voulus = ['qr_code', 'code_128', 'code_39', 'ean_13', 'itf', 'data_matrix', 'pdf417', 'aztec'].filter(f => dispo.indexOf(f) >= 0);
+      if (voulus.indexOf('qr_code') >= 0) { detecteur = new BarcodeDetector({ formats: voulus }); return; }
+    } catch (e) {}
+  }
+  /* iPhone et navigateurs sans lecteur intégré : bibliothèque jsQR */
+  if (!window.jsQR) await new Promise((ok, ko) => {
+    const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'; s.onload = ok; s.onerror = ko; document.head.appendChild(s);
+  }).catch(() => { $('camErr').innerHTML = '<div class="err">Lecteur de QR code indisponible (pas de réseau ?).</div>'; });
+}
+const toile = document.createElement('canvas'), ctx = toile.getContext('2d', { willReadFrequently: true });
+async function lire() {
+  const v = $('video'); if (!v.videoWidth) return null;
+  if (detecteur) { const r = await detecteur.detect(v); return r.length ? r[0].rawValue : null; }
+  if (!window.jsQR) return null;
+  /* on ne lit que le carré central, réduit : beaucoup plus rapide */
+  const cote = Math.min(v.videoWidth, v.videoHeight) * 0.8, x = (v.videoWidth - cote) / 2, y = (v.videoHeight - cote) / 2, t = 480;
+  toile.width = t; toile.height = t; ctx.drawImage(v, x, y, cote, cote, 0, 0, t, t);
+  const r = jsQR(ctx.getImageData(0, 0, t, t).data, t, t, { inversionAttempts: 'dontInvert' });
+  return r ? r.data : null;
+}
+async function boucle() {
+  while (flux) {
+    if (!occupe) {
+      let code = null;
+      try { code = await lire(); } catch (e) {}
+      if (code) traiter(code);
+    }
+    await new Promise(r => setTimeout(r, detecteur ? 90 : 140));
+  }
+}
+
+/* ---------- contrôle d'un code ---------- */
+function traiter(brut) {
+  const code = String(brut).trim();
+  const now = Date.now();
+  if (code === dernier && now - dernierT < 5000) return;   /* même billet resté devant la caméra */
+  dernier = code; dernierT = now; occupe = true;
+  bip(880, 70); if (navigator.vibrate) navigator.vibrate(40);
+  montrer('attente', '…', 'Vérification', code);
+  api({ api: 'scan', code, spec: C.spec, ctrl: C.ctrl || '' }).then(r => resultat(code, r))
+    .catch(e => {
+      if (e.serveur) return resultat(code, { etat: 'INCONNU', titre: 'Erreur', detail: e.message });
+      /* pas de réseau : on garde le code et on le renverra */
+      mettreEnFile(code);
+      resultat(code, { etat: 'DEJA', titre: 'Pas de réseau', detail: 'Code gardé, il sera envoyé dès le retour du réseau. Vérifiez le billet à l’œil.' }, true);
+    });
+}
+function resultat(code, r, horsLigne) {
+  const cls = r.etat === 'OK' ? 'ok' : r.etat === 'DEJA' || r.etat === 'AUTRE' ? 'deja' : 'ko';
+  montrer(cls, cls === 'ok' ? '✔' : cls === 'deja' ? '!' : '✖', r.titre || r.etat, r.detail || '');
+  if (cls === 'ok') { bip(1320, 110); if (navigator.vibrate) navigator.vibrate(60); }
+  else { bip(300, 220); setTimeout(() => bip(300, 220), 280); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
+  if (r.compteurs) { $('cEntres').textContent = r.compteurs.entres; $('cAttendus').textContent = r.compteurs.attendus; }
+  ajouterHist({ code, cls, titre: r.titre || r.etat, detail: r.detail || '', h: new Date().toTimeString().slice(0, 5) + (horsLigne ? ' ⏳' : '') });
+  setTimeout(() => { $('verdict').classList.add('hidden'); occupe = false; }, ATTENTE[r.etat] || 2000);
+}
+function montrer(cls, signe, titre, detail) {
+  const v = $('verdict'); v.className = cls; $('vSigne').textContent = signe; $('vTitre').textContent = titre; $('vDetail').textContent = detail;
+}
+function saisieManuelle(ev) {
+  ev.preventDefault();
+  const c = $('manuel').value.trim(); if (!c) return;
+  $('manuel').value = ''; dernier = ''; traiter(c);
+}
+
+/* ---------- historique et file hors ligne ---------- */
+let hist = []; try { hist = JSON.parse(localStorage.getItem('scanHist') || '[]'); } catch (e) {}
+function ajouterHist(x) { hist.unshift(x); hist = hist.slice(0, 30); try { localStorage.setItem('scanHist', JSON.stringify(hist)); } catch (e) {} dessinerHist(); }
+function dessinerHist() {
+  $('hist').innerHTML = hist.map(x => `<div class="h"><span><b class="${x.cls}">${esc(x.titre)}</b> · ${esc(x.detail || x.code)}</span><span>${esc(x.h)}</span></div>`).join('');
+}
+function file() { try { return JSON.parse(localStorage.getItem('scanFile') || '[]'); } catch (e) { return []; } }
+function mettreEnFile(code) { const f = file(); f.push({ code, spec: C.spec, t: Date.now() }); localStorage.setItem('scanFile', JSON.stringify(f)); majFile(); }
+function majFile() { const n = file().length; $('file').classList.toggle('hidden', !n); $('file').textContent = n + ' code(s) en attente de réseau'; }
+async function traiterFile() {
+  const f = file(); majFile(); if (!f.length) return;
+  const reste = [];
+  for (const x of f) {
+    try { const r = await api({ api: 'scan', code: x.code, spec: x.spec, ctrl: (C.ctrl || '') + ' (hors ligne)' });
+      if (r.etat !== 'OK') ajouterHist({ code: x.code, cls: 'ko', titre: 'À vérifier : ' + (r.titre || r.etat), detail: x.code + ' — ' + (r.detail || ''), h: 'envoyé' });
+    } catch (e) { if (!e.serveur) reste.push(x); }
+  }
+  localStorage.setItem('scanFile', JSON.stringify(reste)); majFile(); compteurs();
+}
+setInterval(traiterFile, 15000);
+window.addEventListener('online', traiterFile);
+
+/* ---------- son, lampe ---------- */
+let audio = null;
+function bip(freq, ms) {
+  if (!son) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = freq; o.type = 'square'; g.gain.value = 0.08; o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + ms / 1000);
+  } catch (e) {}
+}
+function basculerSon() { son = !son; $('btnSon').innerHTML = son ? '&#x1F50A;' : '&#x1F507;'; }
+async function torche() {
+  if (!flux) return;
+  torcheOn = !torcheOn;
+  try { await flux.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: torcheOn }] }); $('btnTorche').classList.toggle('on', torcheOn); } catch (e) { torcheOn = false; }
+}
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && flux && 'wakeLock' in navigator) { try { verrouEcran = await navigator.wakeLock.request('screen'); } catch (e) {} }
+});
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+
+lireReglages();
+demarrerAppli();
+</script>
+</body>
+</html>
