@@ -163,7 +163,7 @@ function chargerListe() {
   }).catch(() => {});
 }
 function compteurs() { if (!file().length) chargerListe(); }
-setInterval(compteurs, 45000);
+setInterval(compteurs, 20000);
 /* les codes-barres Internet peuvent perdre leurs zéros de tête : on compare aussi sans eux */
 function chercher(code) { return L.get(code) || (/^\d+$/.test(code) ? L.get(code.replace(/^0+/, '')) || L.get('#' + code.replace(/^0+/, '')) : null) || null; }
 
@@ -237,16 +237,19 @@ function traiter(brut) {
     if (b.s === 'A') return resultat(code, { etat: 'ANNULE', titre: 'Billet annulé', detail: b.t });
     if (ENTRES.has(vrai)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: b.t + (b.n ? ' · ' + b.n : '') });
     const k = b.o;
-    /* billet papier Mairie / Internet : il doit rester une vente enregistrée en caisse, sinon on demande à l'appli */
-    if (!(b.s === 'P' && k && Q && Q[k] && Q[k].scan >= Q[k].enr)) {
+    /* billet papier Mairie / Internet : il doit rester une vente enregistrée en caisse, sinon alerte immédiate */
+    if (b.s === 'P' && k && Q && Q[k] && Q[k].scan >= Q[k].enr) return tropLocal(code, vrai, k, b.t);
+    {
       if (k && Q && Q[k]) Q[k].scan++;
       ENTRES.add(vrai); nEntres++; afficherCompteurs();
       resultat(code, { etat: 'OK', titre: b.s === 'B' ? 'Abonné — bienvenue !' : 'Bienvenue !', detail: b.t + (b.n ? ' · ' + b.n : '') });
       mettreEnFile(code, true, k); traiterFile();
       return;
     }
-  } else if (listeSpec === C.spec && Q && /^\d{6,}$/.test(cle) && Q.i.scan < Q.i.enr) {
+  } else if (listeSpec === C.spec && Q && /^\d{6,}$/.test(cle)) {
     /* billet Internet non importé : accepté tant qu'il reste des ventes Internet enregistrées */
+    if (ENTRES.has(cle)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: 'Billet Internet' });
+    if (Q.i.scan >= Q.i.enr) return tropLocal(code, cle, 'i', 'Billet Internet');
     Q.i.scan++; ENTRES.add(cle); nEntres++; afficherCompteurs();
     resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Billet Internet' });
     mettreEnFile(code, true, 'i'); traiterFile();
@@ -273,25 +276,39 @@ function resultat(code, r, horsLigne) {
   ajouterHist({ code, cls, titre: r.titre || r.etat, detail: r.detail || '', h: new Date().toTimeString().slice(0, 5) + (horsLigne ? ' ⏳' : '') });
   clearTimeout(tVerdict); tVerdict = setTimeout(() => { $('verdict').classList.add('hidden'); occupe = false; }, ATTENTE[r.etat] || 2000);
 }
+/* quota épuisé d'après le téléphone : alerte tout de suite ; en parallèle on recharge la liste
+   (si la caisse vient d'enregistrer des ventes, le billet passe au vert tout seul) */
+function tropLocal(code, vrai, k, tarif) {
+  const lib = k === 'm' ? 'Mairie' : 'Internet';
+  alerteTrop(code, { etat: 'TROP', origine: lib, titre: 'Billet ' + lib + ' en trop',
+    detail: Q[k].enr + ' vente(s) ' + lib + ' enregistrée(s) en caisse, ' + Q[k].scan + ' déjà scannée(s). ' + (tarif || '') }, vrai, k);
+  const ici = code;
+  chargerListe().then(() => {
+    if (enAlerte !== ici || !Q || !Q[k] || Q[k].scan >= Q[k].enr) return;
+    $('vBoutons').classList.add('hidden'); $('vBoutons').innerHTML = ''; enAlerte = '';
+    Q[k].scan++; ENTRES.add(vrai); nEntres++; afficherCompteurs();
+    resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Vente ' + lib + ' enregistrée entre-temps' });
+    mettreEnFile(code, true, k); traiterFile();
+  });
+}
+let enAlerte = '';
 /* plus de billets Mairie / Internet que de ventes enregistrées : la personne de l'entrée décide */
-function alerteTrop(code, r) {
+function alerteTrop(code, r, vrai, kLocal) {
+  enAlerte = code;
   clearTimeout(tVerdict);
   montrer('trop', '!', r.titre || 'Billet en trop', r.detail || '');
   bip(300, 220); setTimeout(() => bip(300, 220), 280); setTimeout(() => bip(300, 220), 560);
   if (navigator.vibrate) navigator.vibrate([300, 100, 300, 100, 300]);
-  const k = r.origine === 'Mairie' ? 'm' : 'i';
+  const k = kLocal || (r.origine === 'Mairie' ? 'm' : 'i');
   $('vBoutons').innerHTML = '<button class="acc">✔ Accepter</button><button class="ref">✖ Refuser</button>';
   $('vBoutons').classList.remove('hidden');
-  const fin = () => { $('vBoutons').classList.add('hidden'); $('vBoutons').innerHTML = ''; };
+  const fin = () => { $('vBoutons').classList.add('hidden'); $('vBoutons').innerHTML = ''; enAlerte = ''; };
   $('vBoutons').querySelector('.acc').onclick = () => {
-    fin(); montrer('attente', '…', 'Enregistrement', code);
-    api({ api: 'scan', code, spec: C.spec, ctrl: C.ctrl || '', force: '1' })
-      .then(x => { if (x.etat === 'OK') { ENTRES.add(String(x.code || code).toUpperCase()); if (Q && Q[k]) Q[k].scan++; nEntres++; afficherCompteurs(); } resultat(code, x); })
-      .catch(e => {
-        if (e.serveur) return resultat(code, { etat: 'INCONNU', titre: 'Erreur', detail: e.message });
-        mettreEnFile(code, false, k, true); if (Q && Q[k]) Q[k].scan++; nEntres++; afficherCompteurs();
-        resultat(code, { etat: 'OK', titre: 'Accepté', detail: 'Pas de réseau : il sera enregistré au retour du réseau.' }, true);
-      });
+    /* accepté : la personne entre tout de suite, l'enregistrement (« à régulariser ») part en arrière-plan */
+    fin();
+    ENTRES.add(String(vrai || r.code || code).toUpperCase()); if (Q && Q[k]) Q[k].scan++; nEntres++; afficherCompteurs();
+    resultat(code, { etat: 'OK', titre: 'Accepté', detail: 'Billet ' + (k === 'm' ? 'Mairie' : 'Internet') + ' en trop : à régulariser' });
+    mettreEnFile(code, true, k, true); traiterFile();
   };
   $('vBoutons').querySelector('.ref').onclick = () => {
     fin(); ajouterHist({ code, cls: 'ko', titre: 'Refusé (' + (r.origine || '') + ' en trop)', detail: code, h: new Date().toTimeString().slice(0, 5) });
