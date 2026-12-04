@@ -38,7 +38,10 @@
   .barre { display:flex; gap:8px; padding:10px 12px; background:#111b33; }
   .barre input { flex:1; min-width:0; padding:12px; border-radius:10px; border:0; font-size:17px; text-transform:uppercase; }
   .barre button { padding:0 18px; border-radius:10px; border:0; background:#2a3d6e; color:#fff; font-weight:700; }
-  #hist { padding:4px 12px 20px; }
+  #hist { padding:4px 12px 12px; }
+  .vider { background:#22304f; color:#cfd8ea; border:0; border-radius:10px; padding:10px 14px; font-size:14px; }
+  #btnMaj.tourne { animation:tourne .8s linear infinite; } @keyframes tourne { to { transform:rotate(360deg); } }
+  .h .num { color:#9fb3d9; font-variant-numeric:tabular-nums; }
   .h { display:flex; justify-content:space-between; gap:8px; padding:9px 0; border-bottom:1px solid #22304f; font-size:14px; }
   .h b.ok { color:#5ee39c; } .h b.deja { color:#ffb454; } .h b.ko { color:#ff8a80; } .h span:last-child { opacity:.6; white-space:nowrap; }
   #config { max-width:460px; margin:0 auto; padding:24px 18px; }
@@ -71,6 +74,7 @@
   <header>
     <select id="spec" aria-label="Spectacle" onchange="changerSpec()"></select>
     <span class="compteur"><span id="cEntres">–</span> / <span id="cAttendus">–</span> <small>entrés</small></span>
+    <button class="icone" id="btnMaj" onclick="rafraichir()" aria-label="Rafraîchir">&#x21BB;</button>
     <button class="icone hidden" id="btnTorche" onclick="torche()" aria-label="Lampe">&#x1F526;</button>
     <button class="icone" id="btnSon" onclick="basculerSon()" aria-label="Son">&#x1F50A;</button>
     <button class="icone" onclick="reglages()" aria-label="Réglages">&#x2699;&#xFE0F;</button>
@@ -90,6 +94,7 @@
     <button type="submit">OK</button>
   </form>
   <div id="hist"></div>
+  <div style="text-align:center;padding:0 12px 24px"><button class="vider" onclick="viderHist()">&#x1F5D1; Vider l'historique de ce téléphone</button></div>
 </div>
 <div id="file" class="hidden"></div>
 
@@ -139,6 +144,7 @@ function demarrerAppli() {
   if (!C.exec || !C.pin) { reglages(); return; }
   api({ api: 'init' }).then(d => {
     document.title = 'Scanner — ' + d.asso;
+    if (d.actualisation) planifier(d.actualisation);
     const auj = new Date().toISOString().slice(0, 10);
     const l = d.spectacles.slice().sort((a, b) => Math.abs(new Date(a.dateIso || auj) - new Date(auj)) - Math.abs(new Date(b.dateIso || auj) - new Date(auj)));
     if (!C.spec || !l.some(s => s.id === C.spec)) C.spec = l.length ? l[0].id : '';
@@ -157,7 +163,7 @@ function chargerListe() {
   const spec = C.spec;
   return api({ api: 'liste', spec }).then(d => {
     if (spec !== C.spec) return;
-    const m = new Map(); d.codes.forEach(x => { const o = { k: x[0], s: x[1], t: x[2], n: x[3], o: x[4] || '' }; m.set(x[0], o); if (/^0+\d+$/.test(x[0])) m.set('#' + x[0].replace(/^0+/, ''), o); });
+    const m = new Map(); d.codes.forEach(x => { const o = { k: x[0], s: x[1], t: x[2], n: x[3], o: x[4] || '', num: x[5] || '' }; m.set(x[0], o); if (/^0+\d+$/.test(x[0])) m.set('#' + x[0].replace(/^0+/, ''), o); });
     const e = new Set(d.entres);
     file().forEach(x => { if (x.spec === spec) e.add(x.code); });   /* scans pas encore arrivés */
     if (listeSpec === spec) ENTRES.forEach(c => e.add(c));
@@ -171,7 +177,16 @@ function chargerListe() {
   }).catch(() => {});
 }
 function compteurs() { if (!file().length) chargerListe(); }
-setInterval(compteurs, 20000);
+/* actualisation automatique : délai réglé dans l'appli (Réglages › Caisse) */
+let minuterie = 0;
+function planifier(sec) { C.refresh = Math.min(300, Math.max(5, Number(sec) || C.refresh || 20)); sauver(); clearInterval(minuterie); minuterie = setInterval(compteurs, C.refresh * 1000); }
+/* bouton ↻ : recharge la liste, les compteurs, renvoie les scans en attente et relance la caméra si besoin */
+function rafraichir() {
+  $('btnMaj').classList.add('tourne');
+  traiterFile();
+  chargerListe().finally(() => $('btnMaj').classList.remove('tourne'));
+  if (flux && !cameraVivante()) { arreterCamera(); demarrerCamera(); }
+}
 /* les codes-barres Internet peuvent perdre leurs zéros de tête : on compare aussi sans eux */
 function chercher(code) { return L.get(code) || (/^\d+$/.test(code) ? L.get(code.replace(/^0+/, '')) || L.get('#' + code.replace(/^0+/, '')) : null) || null; }
 
@@ -338,9 +353,22 @@ function saisieManuelle(ev) {
 
 /* ---------- historique et file hors ligne ---------- */
 let hist = []; try { hist = JSON.parse(localStorage.getItem('scanHist') || '[]'); } catch (e) {}
-function ajouterHist(x) { hist.unshift(x); hist = hist.slice(0, 30); try { localStorage.setItem('scanHist', JSON.stringify(hist)); } catch (e) {} dessinerHist(); }
+function numeroDe(code, detail) {
+  const b = code ? chercher(String(code).replace(/\s+/g, '').toUpperCase()) : null;
+  if (b && b.num) return b.num;
+  return (String(detail || '').match(/N° (\d+)/) || [])[1] || '';
+}
+function ajouterHist(x) { if (x.num === undefined) x.num = numeroDe(x.code, x.detail); hist.unshift(x); hist = hist.slice(0, 30); try { localStorage.setItem('scanHist', JSON.stringify(hist)); } catch (e) {} dessinerHist(); }
 function dessinerHist() {
-  $('hist').innerHTML = hist.map(x => `<div class="h"><span><b class="${x.cls}">${esc(x.titre)}</b> · ${esc(x.detail || x.code)}</span><span>${esc(x.h)}</span></div>`).join('');
+  $('hist').innerHTML = hist.map(x => {
+    const id = x.num ? 'N° ' + x.num : x.code;   /* N° imprimé du billet papier, sinon son code */
+    const det = String(x.detail || '').replace(/^Billet N° \d+ · /, '');
+    return `<div class="h"><span><b class="${x.cls}">${esc(x.titre)}</b> · <span class="num">${esc(id || '')}</span>${det && det !== x.code ? ' · ' + esc(det) : ''}</span><span>${esc(x.h)}</span></div>`;
+  }).join('');
+}
+function viderHist() {
+  if (!confirm('Vider l\u2019historique de ce téléphone ? (les entrées enregistrées dans l\u2019appli ne sont pas touchées)')) return;
+  hist = []; try { localStorage.removeItem('scanHist'); } catch (e) {} dessinerHist();
 }
 function file() { try { return JSON.parse(localStorage.getItem('scanFile') || '[]'); } catch (e) { return []; } }
 function mettreEnFile(code, direct, o, force, tarif) {
@@ -395,13 +423,25 @@ async function torche() {
   torcheOn = !torcheOn;
   try { await flux.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: torcheOn }] }); $('btnTorche').classList.toggle('on', torcheOn); } catch (e) { torcheOn = false; }
 }
+function cameraVivante() {
+  const v = $('video'), p = flux && flux.getVideoTracks()[0];
+  return !!(p && p.readyState === 'live' && !p.muted && v.videoWidth && !v.paused);
+}
+/* retour de veille : la caméra est souvent coupée par le téléphone (écran noir) → on la relance */
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && flux && 'wakeLock' in navigator) { try { verrouEcran = await navigator.wakeLock.request('screen'); } catch (e) {} }
+  if (document.visibilityState !== 'visible') return;
+  if (flux) {
+    try { await $('video').play(); } catch (e) {}
+    setTimeout(() => { if (flux && !cameraVivante()) { arreterCamera(); demarrerCamera(); } }, 600);
+    if ('wakeLock' in navigator) { try { verrouEcran = await navigator.wakeLock.request('screen'); } catch (e) {} }
+  }
+  traiterFile(); compteurs();
 });
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 
 lireReglages();
+planifier(C.refresh || 20);
 demarrerAppli();
 </script>
 </body>
