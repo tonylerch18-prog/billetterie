@@ -90,7 +90,7 @@
     </div>
   </div>
   <form class="barre" onsubmit="saisieManuelle(event)">
-    <input id="manuel" placeholder="Code à la main" autocomplete="off" autocapitalize="characters">
+    <input id="manuel" placeholder="N° du billet (ex. 44) ou code" autocomplete="off" autocapitalize="characters">
     <button type="submit">OK</button>
   </form>
   <div id="hist"></div>
@@ -104,7 +104,7 @@ const C = {};               /* réglages : exec, pin, ctrl, spec */
 let flux = null, detecteur = null, occupe = false, dernier = '', dernierT = 0, son = true, torcheOn = false, verrouEcran = null;
 const ATTENTE = { OK: 900, DEJA: 2600, AUTRE: 2600, ANNULE: 2600, INCONNU: 2600 };
 /* liste des billets du spectacle gardée dans le téléphone : verdict immédiat, enregistrement en arrière-plan */
-let L = new Map(), ENTRES = new Set(), listeSpec = '', nEntres = 0, nAttendus = 0;
+let NUM = new Map(), L = new Map(), ENTRES = new Set(), listeSpec = '', nEntres = 0, nAttendus = 0;
 /* quotas Mairie (m) / Internet (i) : ventes enregistrées en caisse et billets déjà scannés */
 let Q = null, tVerdict = 0;
 /* même clé de tarif que l'appli : « Vente Mairie -Tarif réduit » = « Tarif réduit » */
@@ -168,6 +168,7 @@ function chargerListe() {
     file().forEach(x => { if (x.spec === spec) e.add(x.code); });   /* scans pas encore arrivés */
     if (listeSpec === spec) ENTRES.forEach(c => e.add(c));
     L = m; ENTRES = e; listeSpec = spec;
+    NUM = new Map(); m.forEach(o => { if (o.num) NUM.set(Number(o.num), o); });   /* saisie à la main du N° imprimé */
     if (d.quotas) {
       Q = d.quotas;
       /* scans déjà faits sur ce téléphone mais pas encore arrivés dans l'appli */
@@ -253,7 +254,8 @@ function traiter(brut) {
   const now = Date.now();
   if (code === dernier && now - dernierT < 5000) return;   /* même billet resté devant la caméra */
   dernier = code; dernierT = now; occupe = true; clearTimeout(tVerdict);
-  const cle = code.replace(/\s+/g, '').toUpperCase(), b = listeSpec === C.spec ? chercher(cle) : null;
+  const cle = code.replace(/\s+/g, '').toUpperCase();
+  const b = listeSpec === C.spec ? (/^\d{1,5}$/.test(cle) ? NUM.get(Number(cle)) || null : chercher(cle)) : null;
   if (b) {
     /* billet connu : réponse immédiate, sans attendre Google */
     const vrai = b.k;
@@ -269,7 +271,7 @@ function traiter(brut) {
       mettreEnFile(code, true, k, false, b.t); traiterFile();
       return;
     }
-  } else if (listeSpec === C.spec && Q && /^\d{6,}$/.test(cle)) {
+  } else if (listeSpec === C.spec && Q && /^\d{10,}$/.test(cle)) {
     /* billet Internet non importé : accepté tant qu'il reste des ventes Internet enregistrées */
     if (ENTRES.has(cle)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: 'Billet Internet' });
     if (Q.i.scan >= Q.i.enr) return tropLocal(code, cle, 'i', null);
