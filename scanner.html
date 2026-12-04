@@ -93,7 +93,9 @@
 const $ = id => document.getElementById(id);
 const C = {};               /* réglages : exec, pin, ctrl, spec */
 let flux = null, detecteur = null, occupe = false, dernier = '', dernierT = 0, son = true, torcheOn = false, verrouEcran = null;
-const ATTENTE = { OK: 1100, DEJA: 2600, AUTRE: 2600, ANNULE: 2600, INCONNU: 2600 };
+const ATTENTE = { OK: 900, DEJA: 2600, AUTRE: 2600, ANNULE: 2600, INCONNU: 2600 };
+/* liste des billets du spectacle gardée dans le téléphone : verdict immédiat, enregistrement en arrière-plan */
+let L = new Map(), ENTRES = new Set(), listeSpec = '', nEntres = 0, nAttendus = 0;
 
 /* ---------- réglages : paramètres reçus de l'appli (#exec=…&pin=…) puis mémorisés ---------- */
 function lireReglages() {
@@ -129,16 +131,30 @@ function demarrerAppli() {
     $('spec').innerHTML = d.spectacles.map(s => `<option value="${s.id}" ${s.id === C.spec ? 'selected' : ''}>${esc(s.nom)} — ${esc(s.date)}${s.heure ? ' ' + esc(s.heure) : ''}</option>`).join('');
     sauver();
     $('config').classList.add('hidden'); $('app').classList.remove('hidden');
-    compteurs(); dessinerHist(); traiterFile();
+    chargerListe(); dessinerHist(); traiterFile();
   }).catch(e => {
     reglages();
     $('cfgErr').innerHTML = '<div class="err">' + esc(e.serveur ? e.message : 'Impossible de joindre l’appli : vérifiez l’adresse (elle doit finir par /exec) et la connexion.') + '</div>';
   });
 }
-function changerSpec() { C.spec = $('spec').value; sauver(); compteurs(); }
-function compteurs() {
-  api({ api: 'compteurs', spec: C.spec }).then(c => { $('cEntres').textContent = c.entres; $('cAttendus').textContent = c.attendus; }).catch(() => {});
+function changerSpec() { C.spec = $('spec').value; sauver(); L = new Map(); ENTRES = new Set(); listeSpec = ''; chargerListe(); }
+function afficherCompteurs() { $('cEntres').textContent = nEntres; $('cAttendus').textContent = nAttendus; }
+function chargerListe() {
+  const spec = C.spec;
+  return api({ api: 'liste', spec }).then(d => {
+    if (spec !== C.spec) return;
+    const m = new Map(); d.codes.forEach(x => { const o = { k: x[0], s: x[1], t: x[2], n: x[3] }; m.set(x[0], o); if (/^0+\d+$/.test(x[0])) m.set('#' + x[0].replace(/^0+/, ''), o); });
+    const e = new Set(d.entres);
+    file().forEach(x => { if (x.spec === spec) e.add(x.code); });   /* scans pas encore arrivés */
+    if (listeSpec === spec) ENTRES.forEach(c => e.add(c));
+    L = m; ENTRES = e; listeSpec = spec;
+    nEntres = Math.max(d.compteurs.entres, e.size); nAttendus = d.compteurs.attendus; afficherCompteurs();
+  }).catch(() => {});
 }
+function compteurs() { if (!file().length) chargerListe(); }
+setInterval(compteurs, 45000);
+/* les codes-barres Internet peuvent perdre leurs zéros de tête : on compare aussi sans eux */
+function chercher(code) { return L.get(code) || (/^\d+$/.test(code) ? L.get(code.replace(/^0+/, '')) || L.get('#' + code.replace(/^0+/, '')) : null) || null; }
 
 /* ---------- caméra et lecture des codes ---------- */
 async function demarrerCamera() {
@@ -203,6 +219,17 @@ function traiter(brut) {
   const now = Date.now();
   if (code === dernier && now - dernierT < 5000) return;   /* même billet resté devant la caméra */
   dernier = code; dernierT = now; occupe = true;
+  const cle = code.replace(/\s+/g, '').toUpperCase(), b = listeSpec === C.spec ? chercher(cle) : null;
+  if (b) {
+    /* billet connu : réponse immédiate, sans attendre Google */
+    const vrai = b.k;
+    if (b.s === 'A') return resultat(code, { etat: 'ANNULE', titre: 'Billet annulé', detail: b.t });
+    if (ENTRES.has(vrai)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: b.t + (b.n ? ' · ' + b.n : '') });
+    ENTRES.add(vrai); nEntres++; afficherCompteurs();
+    resultat(code, { etat: 'OK', titre: b.s === 'B' ? 'Abonné — bienvenue !' : 'Bienvenue !', detail: b.t + (b.n ? ' · ' + b.n : '') });
+    mettreEnFile(code, true); traiterFile();
+    return;
+  }
   bip(880, 70); if (navigator.vibrate) navigator.vibrate(40);
   montrer('attente', '…', 'Vérification', code);
   api({ api: 'scan', code, spec: C.spec, ctrl: C.ctrl || '' }).then(r => resultat(code, r))
@@ -218,7 +245,8 @@ function resultat(code, r, horsLigne) {
   montrer(cls, cls === 'ok' ? '✔' : cls === 'deja' ? '!' : '✖', r.titre || r.etat, r.detail || '');
   if (cls === 'ok') { bip(1320, 110); if (navigator.vibrate) navigator.vibrate(60); }
   else { bip(300, 220); setTimeout(() => bip(300, 220), 280); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
-  if (r.compteurs) { $('cEntres').textContent = r.compteurs.entres; $('cAttendus').textContent = r.compteurs.attendus; }
+  if (r.compteurs) { nEntres = r.compteurs.entres; nAttendus = r.compteurs.attendus; afficherCompteurs(); }
+  if (r.etat === 'OK' && !horsLigne) { ENTRES.add(String(r.code || code).toUpperCase()); }
   ajouterHist({ code, cls, titre: r.titre || r.etat, detail: r.detail || '', h: new Date().toTimeString().slice(0, 5) + (horsLigne ? ' ⏳' : '') });
   setTimeout(() => { $('verdict').classList.add('hidden'); occupe = false; }, ATTENTE[r.etat] || 2000);
 }
@@ -238,17 +266,30 @@ function dessinerHist() {
   $('hist').innerHTML = hist.map(x => `<div class="h"><span><b class="${x.cls}">${esc(x.titre)}</b> · ${esc(x.detail || x.code)}</span><span>${esc(x.h)}</span></div>`).join('');
 }
 function file() { try { return JSON.parse(localStorage.getItem('scanFile') || '[]'); } catch (e) { return []; } }
-function mettreEnFile(code) { const f = file(); f.push({ code, spec: C.spec, t: Date.now() }); localStorage.setItem('scanFile', JSON.stringify(f)); majFile(); }
-function majFile() { const n = file().length; $('file').classList.toggle('hidden', !n); $('file').textContent = n + ' code(s) en attente de réseau'; }
+function mettreEnFile(code, direct) {
+  const f = file(); f.push({ code, spec: C.spec, t: Date.now(), direct: !!direct }); localStorage.setItem('scanFile', JSON.stringify(f)); majFile();
+}
+function majFile() {
+  const f = file(), n = f.filter(x => !x.direct || Date.now() - x.t > 20000).length;   /* les envois en cours ne s'affichent pas */
+  $('file').classList.toggle('hidden', !n); $('file').textContent = n + ' code(s) en attente de réseau';
+}
+let envoiEnCours = false;
 async function traiterFile() {
-  const f = file(); majFile(); if (!f.length) return;
-  const reste = [];
-  for (const x of f) {
-    try { const r = await api({ api: 'scan', code: x.code, spec: x.spec, ctrl: (C.ctrl || '') + ' (hors ligne)' });
-      if (r.etat !== 'OK') ajouterHist({ code: x.code, cls: 'ko', titre: 'À vérifier : ' + (r.titre || r.etat), detail: x.code + ' — ' + (r.detail || ''), h: 'envoyé' });
-    } catch (e) { if (!e.serveur) reste.push(x); }
-  }
-  localStorage.setItem('scanFile', JSON.stringify(reste)); majFile(); compteurs();
+  if (envoiEnCours) return; envoiEnCours = true;
+  try {
+    while (true) {
+      const f = file(); majFile(); if (!f.length) break;
+      const x = f[0];
+      let garder = false;
+      try {
+        const r = await api({ api: 'scan', code: x.code, spec: x.spec, ctrl: (C.ctrl || '') + (x.direct ? '' : ' (hors ligne)'), rapide: '1' });
+        if (r.etat !== 'OK') ajouterHist({ code: x.code, cls: 'ko', titre: 'À vérifier : ' + (r.titre || r.etat), detail: x.code + ' — ' + (r.detail || ''), h: 'envoyé' });
+      } catch (e) { garder = !e.serveur; }
+      if (garder) break;   /* pas de réseau : on réessaiera */
+      const g = file(); const i = g.findIndex(y => y.code === x.code && y.t === x.t); if (i >= 0) g.splice(i, 1);
+      localStorage.setItem('scanFile', JSON.stringify(g));
+    }
+  } finally { envoiEnCours = false; majFile(); }
 }
 setInterval(traiterFile, 15000);
 window.addEventListener('online', traiterFile);
