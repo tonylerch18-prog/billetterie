@@ -102,6 +102,14 @@ const ATTENTE = { OK: 900, DEJA: 2600, AUTRE: 2600, ANNULE: 2600, INCONNU: 2600 
 let L = new Map(), ENTRES = new Set(), listeSpec = '', nEntres = 0, nAttendus = 0;
 /* quotas Mairie (m) / Internet (i) : ventes enregistrées en caisse et billets déjà scannés */
 let Q = null, tVerdict = 0;
+/* même clé de tarif que l'appli : « Vente Mairie -Tarif réduit » = « Tarif réduit » */
+function cleTarif(t) { return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/^vente\s+[a-z .']+?\s*-\s*/, '').replace(/\s+/g, ' ').trim(); }
+function qT(k, tarif) {   /* compteur d'un tarif (créé à zéro s'il n'existe pas : aucune vente enregistrée) */
+  const key = cleTarif(tarif) || '?';
+  Q[k].t = Q[k].t || {};
+  return Q[k].t[key] = Q[k].t[key] || { lib: String(tarif || '').replace(/^vente\s+[^-]+-\s*/i, '').trim(), enr: 0, scan: 0 };
+}
+function compterScan(k, tarif) { if (!Q || !Q[k]) return; Q[k].scan++; if (tarif !== null) qT(k, tarif).scan++; }
 
 /* ---------- réglages : paramètres reçus de l'appli (#exec=…&pin=…) puis mémorisés ---------- */
 function lireReglages() {
@@ -157,7 +165,7 @@ function chargerListe() {
     if (d.quotas) {
       Q = d.quotas;
       /* scans déjà faits sur ce téléphone mais pas encore arrivés dans l'appli */
-      file().forEach(x => { if (x.spec === spec && x.o && Q[x.o]) Q[x.o].scan++; });
+      file().forEach(x => { if (x.spec === spec && x.o && Q[x.o]) compterScan(x.o, x.tarif === undefined ? null : x.tarif); });
     }
     nEntres = Math.max(d.compteurs.entres, e.size); nAttendus = d.compteurs.attendus; afficherCompteurs();
   }).catch(() => {});
@@ -238,21 +246,21 @@ function traiter(brut) {
     if (ENTRES.has(vrai)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: b.t + (b.n ? ' · ' + b.n : '') });
     const k = b.o;
     /* billet papier Mairie / Internet : il doit rester une vente enregistrée en caisse, sinon alerte immédiate */
-    if (b.s === 'P' && k && Q && Q[k] && Q[k].scan >= Q[k].enr) return tropLocal(code, vrai, k, b.t);
+    if (b.s === 'P' && k && Q && Q[k]) { const x = qT(k, b.t); if (x.scan >= x.enr) return tropLocal(code, vrai, k, b.t); }
     {
-      if (k && Q && Q[k]) Q[k].scan++;
+      if (k) compterScan(k, b.t);
       ENTRES.add(vrai); nEntres++; afficherCompteurs();
       resultat(code, { etat: 'OK', titre: b.s === 'B' ? 'Abonné — bienvenue !' : 'Bienvenue !', detail: b.t + (b.n ? ' · ' + b.n : '') });
-      mettreEnFile(code, true, k); traiterFile();
+      mettreEnFile(code, true, k, false, b.t); traiterFile();
       return;
     }
   } else if (listeSpec === C.spec && Q && /^\d{6,}$/.test(cle)) {
     /* billet Internet non importé : accepté tant qu'il reste des ventes Internet enregistrées */
     if (ENTRES.has(cle)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: 'Billet Internet' });
-    if (Q.i.scan >= Q.i.enr) return tropLocal(code, cle, 'i', 'Billet Internet');
-    Q.i.scan++; ENTRES.add(cle); nEntres++; afficherCompteurs();
+    if (Q.i.scan >= Q.i.enr) return tropLocal(code, cle, 'i', null);
+    compterScan('i', 'Internet'); ENTRES.add(cle); nEntres++; afficherCompteurs();
     resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Billet Internet' });
-    mettreEnFile(code, true, 'i'); traiterFile();
+    mettreEnFile(code, true, 'i', false, 'Internet'); traiterFile();
     return;
   }
   bip(880, 70); if (navigator.vibrate) navigator.vibrate(40);
@@ -280,20 +288,23 @@ function resultat(code, r, horsLigne) {
    (si la caisse vient d'enregistrer des ventes, le billet passe au vert tout seul) */
 function tropLocal(code, vrai, k, tarif) {
   const lib = k === 'm' ? 'Mairie' : 'Internet';
-  alerteTrop(code, { etat: 'TROP', origine: lib, titre: 'Billet ' + lib + ' en trop',
-    detail: Q[k].enr + ' vente(s) ' + lib + ' enregistrée(s) en caisse, ' + Q[k].scan + ' déjà scannée(s). ' + (tarif || '') }, vrai, k);
+  const x = tarif === null ? Q[k] : qT(k, tarif), t = tarif === null ? '' : ' ' + x.lib;
+  alerteTrop(code, { etat: 'TROP', origine: lib, titre: 'Billet ' + lib + t + ' en trop',
+    detail: x.enr + ' vente(s) ' + lib + t + ' enregistrée(s) en caisse, ' + x.scan + ' déjà scannée(s).' }, vrai, k, tarif);
   const ici = code;
   chargerListe().then(() => {
-    if (enAlerte !== ici || !Q || !Q[k] || Q[k].scan >= Q[k].enr) return;
+    if (enAlerte !== ici || !Q || !Q[k]) return;
+    const y = tarif === null ? Q[k] : qT(k, tarif);
+    if (y.scan >= y.enr) return;
     $('vBoutons').classList.add('hidden'); $('vBoutons').innerHTML = ''; enAlerte = '';
-    Q[k].scan++; ENTRES.add(vrai); nEntres++; afficherCompteurs();
-    resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Vente ' + lib + ' enregistrée entre-temps' });
-    mettreEnFile(code, true, k); traiterFile();
+    compterScan(k, tarif === null ? 'Internet' : tarif); ENTRES.add(vrai); nEntres++; afficherCompteurs();
+    resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Vente ' + lib + t + ' enregistrée entre-temps' });
+    mettreEnFile(code, true, k, false, tarif === null ? 'Internet' : tarif); traiterFile();
   });
 }
 let enAlerte = '';
 /* plus de billets Mairie / Internet que de ventes enregistrées : la personne de l'entrée décide */
-function alerteTrop(code, r, vrai, kLocal) {
+function alerteTrop(code, r, vrai, kLocal, tarifLocal) {
   enAlerte = code;
   clearTimeout(tVerdict);
   montrer('trop', '!', r.titre || 'Billet en trop', r.detail || '');
@@ -306,9 +317,10 @@ function alerteTrop(code, r, vrai, kLocal) {
   $('vBoutons').querySelector('.acc').onclick = () => {
     /* accepté : la personne entre tout de suite, l'enregistrement (« à régulariser ») part en arrière-plan */
     fin();
-    ENTRES.add(String(vrai || r.code || code).toUpperCase()); if (Q && Q[k]) Q[k].scan++; nEntres++; afficherCompteurs();
+    const tr = tarifLocal === undefined || tarifLocal === null ? (k === 'i' ? 'Internet' : null) : tarifLocal;
+    ENTRES.add(String(vrai || r.code || code).toUpperCase()); compterScan(k, tr); nEntres++; afficherCompteurs();
     resultat(code, { etat: 'OK', titre: 'Accepté', detail: 'Billet ' + (k === 'm' ? 'Mairie' : 'Internet') + ' en trop : à régulariser' });
-    mettreEnFile(code, true, k, true); traiterFile();
+    mettreEnFile(code, true, k, true, tr); traiterFile();
   };
   $('vBoutons').querySelector('.ref').onclick = () => {
     fin(); ajouterHist({ code, cls: 'ko', titre: 'Refusé (' + (r.origine || '') + ' en trop)', detail: code, h: new Date().toTimeString().slice(0, 5) });
@@ -331,8 +343,9 @@ function dessinerHist() {
   $('hist').innerHTML = hist.map(x => `<div class="h"><span><b class="${x.cls}">${esc(x.titre)}</b> · ${esc(x.detail || x.code)}</span><span>${esc(x.h)}</span></div>`).join('');
 }
 function file() { try { return JSON.parse(localStorage.getItem('scanFile') || '[]'); } catch (e) { return []; } }
-function mettreEnFile(code, direct, o, force) {
-  const f = file(); f.push({ code, spec: C.spec, t: Date.now(), direct: !!direct, o: o || '', force: !!force }); localStorage.setItem('scanFile', JSON.stringify(f)); majFile();
+function mettreEnFile(code, direct, o, force, tarif) {
+  const f = file(); f.push({ code, spec: C.spec, t: Date.now(), direct: !!direct, o: o || '', force: !!force, tarif: tarif === undefined ? null : tarif });
+  localStorage.setItem('scanFile', JSON.stringify(f)); majFile();
 }
 function majFile() {
   const f = file(), n = f.filter(x => !x.direct || Date.now() - x.t > 20000).length;   /* les envois en cours ne s'affichent pas */
