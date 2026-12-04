@@ -29,6 +29,10 @@
   #verdict { position:absolute; inset:0; z-index:3; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:20px; gap:6px; }
   #verdict.ok { background:rgba(31,138,76,.94); } #verdict.deja { background:rgba(217,119,6,.95); } #verdict.ko { background:rgba(198,40,40,.95); }
   #verdict.attente { background:rgba(22,38,77,.75); }
+  #verdict.trop { background:rgba(232,89,12,.97); }
+  #vBoutons { display:flex; gap:10px; margin-top:14px; width:100%; max-width:420px; }
+  #vBoutons button { flex:1; padding:16px 10px; font-size:17px; font-weight:700; border:0; border-radius:12px; }
+  #vBoutons .acc { background:#fff; color:#1f8a4c; } #vBoutons .ref { background:#7a1010; color:#fff; }
   #vTitre { font-size:34px; font-weight:900; } #vDetail { font-size:17px; opacity:.95; max-width:520px; }
   #vSigne { font-size:64px; line-height:1; }
   .barre { display:flex; gap:8px; padding:10px 12px; background:#111b33; }
@@ -74,7 +78,7 @@
   <div id="zone">
     <video id="video" playsinline muted></video>
     <div class="cadre" id="cadre"></div>
-    <div id="verdict" class="hidden"><div id="vSigne"></div><div id="vTitre"></div><div id="vDetail"></div></div>
+    <div id="verdict" class="hidden"><div id="vSigne"></div><div id="vTitre"></div><div id="vDetail"></div><div id="vBoutons" class="hidden"></div></div>
     <div id="demarrer">
       <div style="font-size:18px;opacity:.85">Placez les QR codes devant la caméra, les uns après les autres :<br>chaque billet est contrôlé tout seul.</div>
       <button class="gros" onclick="demarrerCamera()">&#x25B6; Démarrer le scan</button>
@@ -96,6 +100,8 @@ let flux = null, detecteur = null, occupe = false, dernier = '', dernierT = 0, s
 const ATTENTE = { OK: 900, DEJA: 2600, AUTRE: 2600, ANNULE: 2600, INCONNU: 2600 };
 /* liste des billets du spectacle gardée dans le téléphone : verdict immédiat, enregistrement en arrière-plan */
 let L = new Map(), ENTRES = new Set(), listeSpec = '', nEntres = 0, nAttendus = 0;
+/* quotas Mairie (m) / Internet (i) : ventes enregistrées en caisse et billets déjà scannés */
+let Q = null, tVerdict = 0;
 
 /* ---------- réglages : paramètres reçus de l'appli (#exec=…&pin=…) puis mémorisés ---------- */
 function lireReglages() {
@@ -143,11 +149,16 @@ function chargerListe() {
   const spec = C.spec;
   return api({ api: 'liste', spec }).then(d => {
     if (spec !== C.spec) return;
-    const m = new Map(); d.codes.forEach(x => { const o = { k: x[0], s: x[1], t: x[2], n: x[3] }; m.set(x[0], o); if (/^0+\d+$/.test(x[0])) m.set('#' + x[0].replace(/^0+/, ''), o); });
+    const m = new Map(); d.codes.forEach(x => { const o = { k: x[0], s: x[1], t: x[2], n: x[3], o: x[4] || '' }; m.set(x[0], o); if (/^0+\d+$/.test(x[0])) m.set('#' + x[0].replace(/^0+/, ''), o); });
     const e = new Set(d.entres);
     file().forEach(x => { if (x.spec === spec) e.add(x.code); });   /* scans pas encore arrivés */
     if (listeSpec === spec) ENTRES.forEach(c => e.add(c));
     L = m; ENTRES = e; listeSpec = spec;
+    if (d.quotas) {
+      Q = d.quotas;
+      /* scans déjà faits sur ce téléphone mais pas encore arrivés dans l'appli */
+      file().forEach(x => { if (x.spec === spec && x.o && Q[x.o]) Q[x.o].scan++; });
+    }
     nEntres = Math.max(d.compteurs.entres, e.size); nAttendus = d.compteurs.attendus; afficherCompteurs();
   }).catch(() => {});
 }
@@ -207,7 +218,7 @@ async function boucle() {
     if (!occupe) {
       let code = null;
       try { code = await lire(); } catch (e) {}
-      if (code) traiter(code);
+      if (code && !(occupe)) traiter(code);
     }
     await new Promise(r => setTimeout(r, detecteur ? 90 : 140));
   }
@@ -218,16 +229,27 @@ function traiter(brut) {
   const code = String(brut).trim();
   const now = Date.now();
   if (code === dernier && now - dernierT < 5000) return;   /* même billet resté devant la caméra */
-  dernier = code; dernierT = now; occupe = true;
+  dernier = code; dernierT = now; occupe = true; clearTimeout(tVerdict);
   const cle = code.replace(/\s+/g, '').toUpperCase(), b = listeSpec === C.spec ? chercher(cle) : null;
   if (b) {
     /* billet connu : réponse immédiate, sans attendre Google */
     const vrai = b.k;
     if (b.s === 'A') return resultat(code, { etat: 'ANNULE', titre: 'Billet annulé', detail: b.t });
     if (ENTRES.has(vrai)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: b.t + (b.n ? ' · ' + b.n : '') });
-    ENTRES.add(vrai); nEntres++; afficherCompteurs();
-    resultat(code, { etat: 'OK', titre: b.s === 'B' ? 'Abonné — bienvenue !' : 'Bienvenue !', detail: b.t + (b.n ? ' · ' + b.n : '') });
-    mettreEnFile(code, true); traiterFile();
+    const k = b.o;
+    /* billet papier Mairie / Internet : il doit rester une vente enregistrée en caisse, sinon on demande à l'appli */
+    if (!(b.s === 'P' && k && Q && Q[k] && Q[k].scan >= Q[k].enr)) {
+      if (k && Q && Q[k]) Q[k].scan++;
+      ENTRES.add(vrai); nEntres++; afficherCompteurs();
+      resultat(code, { etat: 'OK', titre: b.s === 'B' ? 'Abonné — bienvenue !' : 'Bienvenue !', detail: b.t + (b.n ? ' · ' + b.n : '') });
+      mettreEnFile(code, true, k); traiterFile();
+      return;
+    }
+  } else if (listeSpec === C.spec && Q && /^\d{6,}$/.test(cle) && Q.i.scan < Q.i.enr) {
+    /* billet Internet non importé : accepté tant qu'il reste des ventes Internet enregistrées */
+    Q.i.scan++; ENTRES.add(cle); nEntres++; afficherCompteurs();
+    resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Billet Internet' });
+    mettreEnFile(code, true, 'i'); traiterFile();
     return;
   }
   bip(880, 70); if (navigator.vibrate) navigator.vibrate(40);
@@ -241,6 +263,7 @@ function traiter(brut) {
     });
 }
 function resultat(code, r, horsLigne) {
+  if (r.etat === 'TROP') return alerteTrop(code, r);
   const cls = r.etat === 'OK' ? 'ok' : r.etat === 'DEJA' || r.etat === 'AUTRE' ? 'deja' : 'ko';
   montrer(cls, cls === 'ok' ? '✔' : cls === 'deja' ? '!' : '✖', r.titre || r.etat, r.detail || '');
   if (cls === 'ok') { bip(1320, 110); if (navigator.vibrate) navigator.vibrate(60); }
@@ -248,7 +271,32 @@ function resultat(code, r, horsLigne) {
   if (r.compteurs) { nEntres = r.compteurs.entres; nAttendus = r.compteurs.attendus; afficherCompteurs(); }
   if (r.etat === 'OK' && !horsLigne) { ENTRES.add(String(r.code || code).toUpperCase()); }
   ajouterHist({ code, cls, titre: r.titre || r.etat, detail: r.detail || '', h: new Date().toTimeString().slice(0, 5) + (horsLigne ? ' ⏳' : '') });
-  setTimeout(() => { $('verdict').classList.add('hidden'); occupe = false; }, ATTENTE[r.etat] || 2000);
+  clearTimeout(tVerdict); tVerdict = setTimeout(() => { $('verdict').classList.add('hidden'); occupe = false; }, ATTENTE[r.etat] || 2000);
+}
+/* plus de billets Mairie / Internet que de ventes enregistrées : la personne de l'entrée décide */
+function alerteTrop(code, r) {
+  clearTimeout(tVerdict);
+  montrer('trop', '!', r.titre || 'Billet en trop', r.detail || '');
+  bip(300, 220); setTimeout(() => bip(300, 220), 280); setTimeout(() => bip(300, 220), 560);
+  if (navigator.vibrate) navigator.vibrate([300, 100, 300, 100, 300]);
+  const k = r.origine === 'Mairie' ? 'm' : 'i';
+  $('vBoutons').innerHTML = '<button class="acc">✔ Accepter</button><button class="ref">✖ Refuser</button>';
+  $('vBoutons').classList.remove('hidden');
+  const fin = () => { $('vBoutons').classList.add('hidden'); $('vBoutons').innerHTML = ''; };
+  $('vBoutons').querySelector('.acc').onclick = () => {
+    fin(); montrer('attente', '…', 'Enregistrement', code);
+    api({ api: 'scan', code, spec: C.spec, ctrl: C.ctrl || '', force: '1' })
+      .then(x => { if (x.etat === 'OK') { ENTRES.add(String(x.code || code).toUpperCase()); if (Q && Q[k]) Q[k].scan++; nEntres++; afficherCompteurs(); } resultat(code, x); })
+      .catch(e => {
+        if (e.serveur) return resultat(code, { etat: 'INCONNU', titre: 'Erreur', detail: e.message });
+        mettreEnFile(code, false, k, true); if (Q && Q[k]) Q[k].scan++; nEntres++; afficherCompteurs();
+        resultat(code, { etat: 'OK', titre: 'Accepté', detail: 'Pas de réseau : il sera enregistré au retour du réseau.' }, true);
+      });
+  };
+  $('vBoutons').querySelector('.ref').onclick = () => {
+    fin(); ajouterHist({ code, cls: 'ko', titre: 'Refusé (' + (r.origine || '') + ' en trop)', detail: code, h: new Date().toTimeString().slice(0, 5) });
+    $('verdict').classList.add('hidden'); occupe = false;
+  };
 }
 function montrer(cls, signe, titre, detail) {
   const v = $('verdict'); v.className = cls; $('vSigne').textContent = signe; $('vTitre').textContent = titre; $('vDetail').textContent = detail;
@@ -266,8 +314,8 @@ function dessinerHist() {
   $('hist').innerHTML = hist.map(x => `<div class="h"><span><b class="${x.cls}">${esc(x.titre)}</b> · ${esc(x.detail || x.code)}</span><span>${esc(x.h)}</span></div>`).join('');
 }
 function file() { try { return JSON.parse(localStorage.getItem('scanFile') || '[]'); } catch (e) { return []; } }
-function mettreEnFile(code, direct) {
-  const f = file(); f.push({ code, spec: C.spec, t: Date.now(), direct: !!direct }); localStorage.setItem('scanFile', JSON.stringify(f)); majFile();
+function mettreEnFile(code, direct, o, force) {
+  const f = file(); f.push({ code, spec: C.spec, t: Date.now(), direct: !!direct, o: o || '', force: !!force }); localStorage.setItem('scanFile', JSON.stringify(f)); majFile();
 }
 function majFile() {
   const f = file(), n = f.filter(x => !x.direct || Date.now() - x.t > 20000).length;   /* les envois en cours ne s'affichent pas */
@@ -282,8 +330,14 @@ async function traiterFile() {
       const x = f[0];
       let garder = false;
       try {
-        const r = await api({ api: 'scan', code: x.code, spec: x.spec, ctrl: (C.ctrl || '') + (x.direct ? '' : ' (hors ligne)'), rapide: '1' });
-        if (r.etat !== 'OK') ajouterHist({ code: x.code, cls: 'ko', titre: 'À vérifier : ' + (r.titre || r.etat), detail: x.code + ' — ' + (r.detail || ''), h: 'envoyé' });
+        const q = { api: 'scan', code: x.code, spec: x.spec, ctrl: (C.ctrl || '') + (x.direct ? '' : ' (hors ligne)'), rapide: '1' };
+        if (x.force) q.force = '1';
+        let r = await api(q);
+        if (r.etat === 'TROP') {
+          /* la personne est déjà entrée (verdict donné par le téléphone) : on enregistre, à régulariser */
+          r = await api(Object.assign(q, { force: '1' }));
+          ajouterHist({ code: x.code, cls: 'deja', titre: 'À vérifier : billet ' + (x.o === 'm' ? 'Mairie' : 'Internet') + ' en trop (accepté)', detail: x.code, h: 'envoyé' });
+        } else if (r.etat !== 'OK') ajouterHist({ code: x.code, cls: 'ko', titre: 'À vérifier : ' + (r.titre || r.etat), detail: x.code + ' — ' + (r.detail || ''), h: 'envoyé' });
       } catch (e) { garder = !e.serveur; }
       if (garder) break;   /* pas de réseau : on réessaiera */
       const g = file(); const i = g.findIndex(y => y.code === x.code && y.t === x.t); if (i >= 0) g.splice(i, 1);
