@@ -221,21 +221,41 @@ async function preparerDetecteur() {
       if (voulus.indexOf('qr_code') >= 0) { detecteur = new BarcodeDetector({ formats: voulus }); return; }
     } catch (e) {}
   }
-  /* iPhone et navigateurs sans lecteur intégré : bibliothèque jsQR */
-  if (!window.jsQR) await new Promise((ok, ko) => {
-    const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'; s.onload = ok; s.onerror = ko; document.head.appendChild(s);
-  }).catch(() => { $('camErr').innerHTML = '<div class="err">Lecteur de QR code indisponible (pas de réseau ?).</div>'; });
+  /* iPhone et navigateurs sans lecteur intégré : jsQR (QR codes) + ZXing (codes-barres des billets France Billet, Fnac…) */
+  const charger = src => new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.head.appendChild(s); });
+  if (!window.jsQR) await charger('https:' + '/' + '/cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js')
+    .catch(() => { $('camErr').innerHTML = '<div class="err">Lecteur de QR code indisponible (pas de réseau ?).</div>'; });
+  if (!window.ZXing) await charger('https:' + '/' + '/cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js').catch(() => {});
+  try {
+    const Z = window.ZXing, h = new Map();
+    h.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.ITF, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.EAN_8]);
+    h.set(Z.DecodeHintType.TRY_HARDER, true);
+    lecteur1D = new Z.MultiFormatReader(); lecteur1D.setHints(h);
+  } catch (e) { lecteur1D = null; }
+}
+let lecteur1D = null, tour1D = 0;
+const bande = document.createElement('canvas'), ctxB = bande.getContext('2d', { willReadFrequently: true });
+/* code-barre (1D) : bande horizontale au centre de l'image, une image sur deux */
+function lire1D(v) {
+  if (!lecteur1D || (tour1D++ % 2)) return null;
+  const w = v.videoWidth, hh = v.videoHeight, bh = Math.round(hh * 0.45), l = 800;
+  bande.width = l; bande.height = Math.round(l * bh / w);
+  ctxB.drawImage(v, 0, (hh - bh) / 2, w, bh, 0, 0, bande.width, bande.height);
+  try {
+    const Z = window.ZXing;
+    return lecteur1D.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(bande)))).getText();
+  } catch (e) { return null; } finally { try { lecteur1D.reset(); } catch (e) { } }
 }
 const toile = document.createElement('canvas'), ctx = toile.getContext('2d', { willReadFrequently: true });
 async function lire() {
   const v = $('video'); if (!v.videoWidth) return null;
   if (detecteur) { const r = await detecteur.detect(v); return r.length ? r[0].rawValue : null; }
-  if (!window.jsQR) return null;
+  if (!window.jsQR && !lecteur1D) return null;
   /* on ne lit que le carré central, réduit : beaucoup plus rapide */
   const cote = Math.min(v.videoWidth, v.videoHeight) * 0.8, x = (v.videoWidth - cote) / 2, y = (v.videoHeight - cote) / 2, t = 480;
   toile.width = t; toile.height = t; ctx.drawImage(v, x, y, cote, cote, 0, 0, t, t);
-  const r = jsQR(ctx.getImageData(0, 0, t, t).data, t, t, { inversionAttempts: 'dontInvert' });
-  return r ? r.data : null;
+  const r = window.jsQR ? jsQR(ctx.getImageData(0, 0, t, t).data, t, t, { inversionAttempts: 'dontInvert' }) : null;
+  return r ? r.data : lire1D(v);
 }
 async function boucle() {
   while (flux) {
