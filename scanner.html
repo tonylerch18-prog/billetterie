@@ -59,13 +59,15 @@
 <div id="config" class="hidden">
   <h1>Scanner rapide</h1>
   <p>Ouvrez de préférence cette page depuis l'appli Billetterie (onglet Contrôle › « Scanner rapide ») : tout se règle tout seul.
-     Sinon, indiquez l'adresse de l'appli et le code d'accès.</p>
+     Sinon, indiquez l'adresse de l'appli, puis votre adresse mail et votre code d'accès personnel (les mêmes que pour l'appli).</p>
   <label for="cfgUrl">Adresse de l'appli Billetterie (se termine par /exec)</label>
   <input id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
-  <label for="cfgPin">Code d'accès</label>
-  <input id="cfgPin" type="password" autocomplete="off">
-  <label for="cfgCtrl">Votre prénom</label>
-  <input id="cfgCtrl" autocomplete="off">
+  <label for="cfgEmail">Votre adresse mail</label>
+  <input id="cfgEmail" type="email" autocomplete="username">
+  <label for="cfgPin">Votre code d'accès</label>
+  <input id="cfgPin" type="password" autocomplete="current-password">
+  <div id="cfgCtrlZone"><label for="cfgCtrl">Votre prénom</label>
+  <input id="cfgCtrl" autocomplete="off"></div>
   <button class="gros" onclick="enregistrerConfig()">Continuer</button>
   <div id="cfgErr"></div>
 </div>
@@ -126,12 +128,30 @@ function lireReglages() {
 }
 function sauver() { try { localStorage.setItem('scanRapide', JSON.stringify(C)); } catch (e) {} }
 function reglages() {
-  $('cfgUrl').value = C.exec || ''; $('cfgPin').value = C.pin || ''; $('cfgCtrl').value = C.ctrl || '';
+  $('cfgUrl').value = C.exec || ''; $('cfgEmail').value = C.email || ''; $('cfgPin').value = ''; $('cfgCtrl').value = C.ctrl || '';
+  majCfg();
   arreterCamera(); $('app').classList.add('hidden'); $('config').classList.remove('hidden');
 }
+/* avec une adresse mail : connexion personnelle (le prénom vient du compte) ; sans adresse : ancien code commun */
+function majCfg() { $('cfgCtrlZone').classList.toggle('hidden', !!$('cfgEmail').value.trim()); }
+document.addEventListener('input', e => { if (e.target && e.target.id === 'cfgEmail') majCfg(); });
 function enregistrerConfig() {
-  C.exec = $('cfgUrl').value.trim(); C.pin = $('cfgPin').value.trim(); C.ctrl = $('cfgCtrl').value.trim(); sauver(); demarrerAppli();
+  C.exec = $('cfgUrl').value.trim(); C.email = $('cfgEmail').value.trim(); C.ctrl = $('cfgCtrl').value.trim();
+  const code = $('cfgPin').value.trim();
+  $('cfgErr').innerHTML = '';
+  if (!C.exec) return erreurCfg('Indiquez l’adresse de l’appli (elle se termine par /exec).');
+  if (!C.email) { if (code) C.pin = code; sauver(); return demarrerAppli(); }
+  if (!code) return erreurCfg('Indiquez votre code d’accès.');
+  $('cfgErr').innerHTML = '<p>Connexion…</p>';
+  fetch(C.exec, { method: 'POST', redirect: 'follow', cache: 'no-store', body: new URLSearchParams({ api: 'connexion', email: C.email, code }) })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) throw Object.assign(new Error(d.erreur || 'Erreur'), { serveur: true });
+      C.pin = d.token; C.ctrl = d.nom; sauver(); $('cfgPin').value = ''; demarrerAppli();
+    })
+    .catch(e => erreurCfg(e.serveur ? e.message : 'Impossible de joindre l’appli : vérifiez l’adresse (elle doit finir par /exec) et la connexion.'));
 }
+function erreurCfg(m) { $('cfgErr').innerHTML = '<div class="err">' + esc(m) + '</div>'; }
 
 /* ---------- échanges avec l'appli Billetterie ---------- */
 function api(params) {
@@ -154,7 +174,9 @@ function demarrerAppli() {
     chargerListe(); dessinerHist(); traiterFile();
   }).catch(e => {
     reglages();
-    $('cfgErr').innerHTML = '<div class="err">' + esc(e.serveur ? e.message : 'Impossible de joindre l’appli : vérifiez l’adresse (elle doit finir par /exec) et la connexion.') + '</div>';
+    const m = e.serveur ? e.message : 'Impossible de joindre l’appli : vérifiez l’adresse (elle doit finir par /exec) et la connexion.';
+    if (e.serveur && /connexion requise|expir/i.test(m)) { C.pin = ''; sauver(); }
+    erreurCfg(/connexion requise|expir/i.test(m) ? 'Connectez-vous avec votre adresse mail et votre code d’accès personnel (l’ancien code commun ne fonctionne plus), ou scannez le QR code « Ouvrir sur un autre téléphone » de l’appli.' : m);
   });
 }
 function changerSpec() { C.spec = $('spec').value; sauver(); L = new Map(); ENTRES = new Set(); listeSpec = ''; chargerListe(); }
