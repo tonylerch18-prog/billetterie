@@ -58,10 +58,11 @@
 <!-- Réglage (1re ouverture, si la page n'a pas été ouverte depuis l'appli) -->
 <div id="config" class="hidden">
   <h1>Scanner rapide</h1>
-  <p>Ouvrez de préférence cette page depuis l'appli Billetterie (onglet Contrôle › « Scanner rapide ») : tout se règle tout seul.
+  <p id="cfgIntro">Ouvrez de préférence cette page depuis l'appli Billetterie (onglet Contrôle › « Scanner rapide ») : tout se règle tout seul.
      Sinon, indiquez l'adresse de l'appli, puis votre adresse mail et votre code d'accès personnel (les mêmes que pour l'appli).</p>
-  <label for="cfgUrl">Adresse de l'appli Billetterie (se termine par /exec)</label>
-  <input id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+  <div id="cfgUrlZone"><label for="cfgUrl">Adresse de l'appli Billetterie (se termine par /exec)</label>
+  <input id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>
+  <p id="cfgUrlOk" class="hidden" style="font-size:14px">&#x2705; Appli Billetterie déjà réglée. <a href="#" style="color:#9cc3ff" onclick="event.preventDefault();$('cfgUrlZone').classList.remove('hidden');$('cfgUrlOk').classList.add('hidden')">modifier</a></p>
   <label for="cfgEmail">Votre adresse mail</label>
   <input id="cfgEmail" type="email" autocomplete="username">
   <label for="cfgPin">Votre code d'accès</label>
@@ -123,17 +124,25 @@ function lireReglages() {
   try { Object.assign(C, JSON.parse(localStorage.getItem('scanRapide') || '{}')); } catch (e) {}
   const h = new URLSearchParams(location.hash.slice(1));
   ['exec', 'pin', 'ctrl', 'spec'].forEach(k => { if (h.get(k)) C[k] = h.get(k); });
+  /* QR code des bénévoles : l'adresse de l'appli seule ; une autre appli que celle mémorisée → on se reconnecte */
+  if (h.get('exec') && !h.get('pin') && C.pin && C.execMemo && C.execMemo !== h.get('exec')) C.pin = '';
+  if (C.exec) C.execMemo = C.exec;
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);   /* le code d'accès ne reste pas dans l'adresse */
   sauver();
 }
 function sauver() { try { localStorage.setItem('scanRapide', JSON.stringify(C)); } catch (e) {} }
 function reglages() {
   $('cfgUrl').value = C.exec || ''; $('cfgEmail').value = C.email || ''; $('cfgPin').value = ''; $('cfgCtrl').value = C.ctrl || '';
+  /* adresse de l'appli reçue par le QR code des bénévoles : champ masqué, il ne reste que le mail et le code */
+  const ok = /^https:\/\/script\.google(usercontent)?\.com\/.+/.test(C.exec || '');
+  $('cfgUrlZone').classList.toggle('hidden', ok); $('cfgUrlOk').classList.toggle('hidden', !ok);
+  if (ok) $('cfgIntro').textContent = 'Connectez-vous avec votre adresse mail et votre code d\u2019accès personnel (les mêmes que pour l\u2019appli Billetterie).';
+  setTimeout(() => (ok ? ($('cfgEmail').value ? $('cfgPin') : $('cfgEmail')) : $('cfgUrl')).focus(), 50);
   majCfg();
   arreterCamera(); $('app').classList.add('hidden'); $('config').classList.remove('hidden');
 }
 /* avec une adresse mail : connexion personnelle (le prénom vient du compte) ; sans adresse : ancien code commun */
-function majCfg() { $('cfgCtrlZone').classList.toggle('hidden', !!$('cfgEmail').value.trim()); }
+function majCfg() { $('cfgCtrlZone').classList.toggle('hidden', !!$('cfgEmail').value.trim() || $('cfgUrlZone').classList.contains('hidden')); }
 document.addEventListener('input', e => { if (e.target && e.target.id === 'cfgEmail') majCfg(); });
 function enregistrerConfig() {
   C.exec = $('cfgUrl').value.trim(); C.email = $('cfgEmail').value.trim(); C.ctrl = $('cfgCtrl').value.trim();
