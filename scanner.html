@@ -122,12 +122,16 @@ function compterScan(k, tarif) { if (!Q || !Q[k]) return; Q[k].scan++; if (tarif
 /* ---------- réglages : paramètres reçus de l'appli (#exec=…&pin=…) puis mémorisés ---------- */
 function lireReglages() {
   try { Object.assign(C, JSON.parse(localStorage.getItem('scanRapide') || '{}')); } catch (e) {}
-  const h = new URLSearchParams(location.hash.slice(1));
+  const h = new URLSearchParams(location.hash.slice(1)), qs = new URLSearchParams(location.search);
+  /* adresse de l'appli gardée dans l'adresse de la page (?exec=…) : l'icône « écran d'accueil » la retrouve
+     (sur iPhone, l'appli de l'écran d'accueil ne partage pas la mémoire de Safari) */
+  if (!h.get('exec') && qs.get('exec')) h.set('exec', qs.get('exec'));
   ['exec', 'pin', 'ctrl', 'spec'].forEach(k => { if (h.get(k)) C[k] = h.get(k); });
   /* QR code des bénévoles : l'adresse de l'appli seule ; une autre appli que celle mémorisée → on se reconnecte */
   if (h.get('exec') && !h.get('pin') && C.pin && C.execMemo && C.execMemo !== h.get('exec')) C.pin = '';
   if (C.exec) C.execMemo = C.exec;
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search);   /* le code d'accès ne reste pas dans l'adresse */
+  /* le code d'accès ne reste jamais dans l'adresse ; seule l'adresse de l'appli (non secrète) y est gardée */
+  try { history.replaceState(null, '', location.pathname + (C.exec ? '?exec=' + encodeURIComponent(C.exec) : location.search)); } catch (e) {}
   sauver();
 }
 function sauver() { try { localStorage.setItem('scanRapide', JSON.stringify(C)); } catch (e) {} }
