@@ -313,15 +313,10 @@ function traiter(brut) {
       mettreEnFile(code, true, k, false, b.t); traiterFile();
       return;
     }
-  } else if (listeSpec === C.spec && Q && /^\d{10,}$/.test(cle)) {
-    /* billet Internet non importé : accepté tant qu'il reste des ventes Internet enregistrées */
-    if (ENTRES.has(cle)) return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: 'Billet Internet' });
-    if (Q.i.scan >= Q.i.enr) return tropLocal(code, cle, 'i', null);
-    compterScan('i', 'Internet'); ENTRES.add(cle); nEntres++; afficherCompteurs();
-    resultat(code, { etat: 'OK', titre: 'Bienvenue !', detail: 'Billet Internet' });
-    mettreEnFile(code, true, 'i', false, 'Internet'); traiterFile();
-    return;
+  } else if (listeSpec === C.spec && /^\d{10,}$/.test(cle) && ENTRES.has(cle)) {
+    return resultat(code, { etat: 'DEJA', titre: 'Déjà entré', detail: 'Billet Internet' });
   }
+  /* code absent de la liste du téléphone : c'est l'appli qui tranche (autre spectacle, code-barre avec chiffre de contrôle, import récent…) */
   bip(880, 70); if (navigator.vibrate) navigator.vibrate(40);
   montrer('attente', '…', 'Vérification', code);
   api({ api: 'scan', code, spec: C.spec, ctrl: C.ctrl || '' }).then(r => resultat(code, r))
